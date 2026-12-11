@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""
+TeamSpeak 3 Control Panel
+Управление существующим TeamSpeak 3 Server через systemd и локальный ServerQuery.
+Не устанавливает и не переустанавливает сервер.
+"""
+import getpass
+import os
+import re
+import socket
+import subprocess
+import sys
+import tarfile
+from datetime import datetime
+from pathlib import Path
+
+SERVICE = "teamspeak"
+QUERY_HOST = "127.0.0.1"
+QUERY_PORT = 10011
+SERVER_ID = 1
+SERVER_DIR = Path("/opt/teamspeak3-server")
+BACKUP_DIR = Path("/var/backups/teamspeak")
+
+
+def pause():
+    input("\nНажми Enter для продолжения...")
+
+
+def run(args, check=False):
+    return subprocess.run(args, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, check=check).stdout.strip()
+
+
+def service_exists():
+    return subprocess.run(
+        ["systemctl", "cat", SERVICE],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode == 0
+
+
+def service_action(action):
+    if not service_exists():
+        print(f"Служба {SERVICE}.service не найдена.")
+        print("Проверь имя службы: systemctl list-units --type=service | grep -i teamspeak")
+        return
+    result = subprocess.run(["systemctl", action, SERVICE])
+    if result.returncode == 0:
+        print(f"Команда systemctl {action} выполнена.")
+    else:
+        print(f"Не удалось выполнить systemctl {action}.")
+
+
+def service_status():
+    if service_exists():
+        print(run(["systemctl", "status", SERVICE, "--no-pager"]))
+    else:
+        print(f"Служба {SERVICE}.service не найдена.")
+    print("\n--- Порты ---")
+    print(run(["bash", "-lc", "ss -tulnp | grep -E ':(9987|10011|30033)\\b' || true"]))
+    print("\n--- Firewall UFW ---")
+    print(run(["bash", "-lc", "ufw status 2>/dev/null || true"]))
+
+
+def ts_escape(value):
+    return (str(value).replace("\\", "\\\\")
+            .replace(" ", "\\s").replace("|", "\\p")
+            .replace("/", "\\/").replace("\n", "\\n")
+            .replace("\r", "\\r").replace("\t", "\\t"))
+
+
+def ts_unescape(value):
+    replacements = {
+        r"\s": " ", r"\p": "|", r"\/": "/", r"\n": "\n",
+        r"\r": "\r", r"\t": "\t", r"\\": "\\"
+    }
+    return re.sub(r"\\[sp/nrt\\]", lambda m: replacements.get(m.group(0), m.group(0)), value)
+
+
+def parse_rows(response):
+    rows = []
+    for line in response.splitlines():
+        if not line or line.startswith("error "):
+            continue
+        row = {}
+        for item in line.split("|"):
+            if "=" in item:
+                key, value = item.split("=", 1)
+                row[key] = ts_unescape(value)
+        if row:
+            rows.append(row)
+    return rows
+
+
+class TSQuery:
+    def __init__(self, password):
+        self.sock = socket.create_connection((QUERY_HOST, QUERY_PORT), timeout=8)
+        self.file = self.sock.makefile("rwb", buffering=0)
+        greeting = self.file.readline()
+        welcome = self.file.readline()
+        if not greeting.startswith(b"TS3") or not welcome:
+            raise RuntimeError("Не удалось получить приветствие ServerQuery.")
+        self.command("login client_login_name=serveradmin client_login_password=" + ts_escape(password))
+        self.command(f"use sid={SERVER_ID}")
+
+    def _read_response(self):
+        lines = []
+        while True:
+            raw = self.file.readline()
+            if not raw:
+                raise RuntimeError("ServerQuery закрыл соединение.")
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line.startswith("error "):
+                match = re.search(r"\bid=(\d+)", line)
+                code = int(match.group(1)) if match else -1
+                if code != 0:
+                    message = re.search(r"\bmsg=(.*)", line)
+                    raise RuntimeError(f"ServerQuery error {code}: {ts_unescape(message.group(1)) if message else line}")
+                return "\n".join(lines)
+            lines.append(line)
+
+    def command(self, command):
+        self.file.write((command + "\n").encode("utf-8"))
+        return self._read_response()
+
+    def close(self):
+        try:
+            self.file.write(b"quit\n")
+        except Exception:
+            pass
+        try:
+            self.file.close()
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def connect_query():
+    password = getpass.getpass("Пароль ServerQuery пользователя serveradmin: ")
+    return TSQuery(password)
+
+
+def query_action(callback):
+    q = None
+    try:
+        q = connect_query()
+        callback(q)
+    except Exception as exc:
+        print(f"\nОшибка ServerQuery: {exc}")
+        print("Проверь пароль serveradmin, работу сервера и доступность TCP-порта 10011.")
+    finally:
+        if q:
+            q.close()
+
+
+def server_settings(q):
+    info = parse_rows(q.command("serverinfo"))
+    current = info[0] if info else {}
+    print("\nТекущие параметры:")
+    print("Название:", current.get("virtualserver_name", "(не определено)"))
+    print("Слоты:", current.get("virtualserver_maxclients", "(не определено)"))
+    print("Порт:", current.get("virtualserver_port", "(не определено)"))
+    print("\nОставь поле пустым, если параметр менять не нужно.")
+    name = input("Новое название: ").strip()
+    welcome = input("Новое приветствие: ").strip()
+    slots = input("Максимум слотов (число): ").strip()
+    password = getpass.getpass("Новый пароль входа (пусто — без изменений): ")
+    args = []
+    if name:
+        args.append("virtualserver_name=" + ts_escape(name))
+    if welcome:
+        args.append("virtualserver_welcomemessage=" + ts_escape(welcome))
+    if slots:
+        if not slots.isdigit() or not (1 <= int(slots) <= 10000):
+            print("Количество слотов должно быть числом от 1 до 10000.")
+            return
+        args.append("virtualserver_maxclients=" + slots)
+    if password:
+        args.append("virtualserver_password=" + ts_escape(password))
+    if not args:
+        print("Изменений нет.")
+        return
+    q.command("serveredit " + " ".join(args))
+    print("Параметры отправлены серверу.")
+
+
+def show_clients(q):
+    rows = parse_rows(q.command("clientlist"))
+    if not rows:
+        print("Нет подключённых пользователей или список пуст.")
+        return
+    print("\nПодключённые пользователи:")
+    for row in rows:
+        if "clid" in row:
+            print(f"clid={row.get('clid')}  dbid={row.get('client_database_id', '?')}  "
+                  f"канал={row.get('cid', '?')}  имя={row.get('client_nickname', '?')}")
+
+
+def show_channels(q):
+    rows = parse_rows(q.command("channellist"))
+    print("\nКаналы:")
+    for row in rows:
+        if "cid" in row:
+            print(f"cid={row.get('cid')}  pid={row.get('pid', '0')}  "
+                  f"имя={row.get('channel_name', '?')}  "
+                  f"клиенты={row.get('total_clients', '?')}")
+
+
+def create_channel(q):
+    name = input("Название нового канала: ").strip()
+    if not name:
+        print("Название не может быть пустым.")
+        return
+    topic = input("Тема канала (необязательно): ").strip()
+    permanent = input("Постоянный канал? [Д/н]: ").strip().lower() not in ("н", "n", "no")
+    args = ["channel_name=" + ts_escape(name),
+            "channel_flag_permanent=" + ("1" if permanent else "0")]
+    if topic:
+        args.append("channel_topic=" + ts_escape(topic))
+    result = q.command("channelcreate " + " ".join(args))
+    rows = parse_rows(result)
+    cid = rows[0].get("cid") if rows else None
+    print(f"Канал создан. cid={cid}" if cid else "Команда выполнена.")
+
+
+def delete_channel(q):
+    show_channels(q)
+    cid = input("\nID канала для удаления: ").strip()
+    if not cid.isdigit() or cid == "0":
+        print("Некорректный ID.")
+        return
+    if input(f"Точно удалить канал {cid}? Введи YES: ").strip() != "YES":
+        print("Отменено.")
+        return
+    q.command(f"channeldelete cid={cid} force=1")
+    print("Команда удаления выполнена.")
+
+
+def show_groups(q):
+    rows = parse_rows(q.command("servergrouplist"))
+    print("\nГруппы сервера:")
+    for row in rows:
+        if "sgid" in row:
+            print(f"sgid={row.get('sgid')}  тип={row.get('type', '?')}  имя={row.get('name', '?')}")
+
+
+def change_group_membership(q, add=True):
+    show_groups(q)
+    sgid = input("\nID группы (sgid): ").strip()
+    if not sgid.isdigit():
+        print("Некорректный sgid.")
+        return
+    show_clients(q)
+    dbid = input("\nDatabase ID пользователя (dbid из списка): ").strip()
+    if not dbid.isdigit():
+        print("Некорректный dbid.")
+        return
+    if add:
+        q.command(f"servergroupaddclient sgid={sgid} cldbid={dbid}")
+        print("Пользователь добавлен в группу.")
+    else:
+        q.command(f"servergroupdelclient sgid={sgid} cldbid={dbid}")
+        print("Пользователь удалён из группы.")
+
+
+def create_token(q):
+    show_groups(q)
+    sgid = input("\nsgid группы, для которой создать ключ: ").strip()
+    if not sgid.isdigit():
+        print("Некорректный sgid.")
+        return
+    description = input("Описание ключа: ").strip() or "Admin token"
+    result = q.command("tokenadd tokentype=0 tokenid1=" + sgid +
+                       " tokenid2=0 tokendescription=" + ts_escape(description))
+    match = re.search(r"(?:^|\s)token=([^\s]+)", result)
+    if match:
+        print("\nНОВЫЙ PRIVILEGE KEY (показывается один раз):")
+        print(match.group(1))
+        print("\nВ TeamSpeak Client: Permissions → Use Privilege Key")
+    else:
+        print("Ответ сервера:", result)
+
+
+def ban_user(q):
+    show_clients(q)
+    clid = input("\nclid пользователя для бана: ").strip()
+    if not clid.isdigit():
+        print("Некорректный clid.")
+        return
+    duration = input("Длительность в секундах (0 = навсегда): ").strip() or "0"
+    if not duration.isdigit():
+        print("Длительность должна быть числом.")
+        return
+    reason = input("Причина: ").strip() or "Banned by administrator"
+    q.command(f"banclient clid={clid} time={duration} banreason={ts_escape(reason)}")
+    print("Команда блокировки выполнена.")
+
+
+def unban_user(q):
+    rows = parse_rows(q.command("banlist"))
+    print("\nСписок банов:")
+    for row in rows:
+        print("  ".join(f"{k}={v}" for k, v in row.items()))
+    banid = input("\nbanid для снятия блокировки: ").strip()
+    if not banid.isdigit():
+        print("Некорректный banid.")
+        return
+    q.command(f"banclientdelete banid={banid}")
+    print("Блокировка снята.")
+
+
+def backup_server():
+    if not SERVER_DIR.is_dir():
+        print(f"Каталог {SERVER_DIR} не найден.")
+        print("Измени SERVER_DIR в начале скрипта на фактический каталог TeamSpeak.")
+        return
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    was_active = service_exists() and run(["systemctl", "is-active", SERVICE]) == "active"
+    if was_active:
+        service_action("stop")
+    archive = BACKUP_DIR / f"teamspeak-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"
+    try:
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(SERVER_DIR, arcname=SERVER_DIR.name)
+        print(f"Резервная копия создана: {archive}")
+    except Exception as exc:
+        print(f"Ошибка резервного копирования: {exc}")
+    finally:
+        if was_active:
+            service_action("start")
+
+
+def logs():
+    print(run(["journalctl", "-u", SERVICE, "-n", "80", "--no-pager"]))
+
+
+def main():
+    if os.geteuid() != 0:
+        print("Запусти панель от root: sudo teamspeak-menu")
+        sys.exit(1)
+    if not service_exists():
+        print(f"Внимание: служба {SERVICE}.service не найдена.")
+        print("В начале скрипта можно изменить SERVICE на фактическое имя службы.\n")
+    while True:
+        os.system("clear")
+        print("=" * 48)
+        print("       TEAMSpeak 3 — ПАНЕЛЬ УПРАВЛЕНИЯ")
+        print("=" * 48)
+        print("1. Запустить сервер")
+        print("2. Остановить сервер")
+        print("3. Перезапустить сервер")
+        print("4. Статус сервера и порты")
+        print("5. Просмотр логов")
+        print("6. Настройки сервера (имя, приветствие, слоты, пароль)")
+        print("7. Список подключённых пользователей")
+        print("8. Список каналов")
+        print("9. Создать канал")
+        print("10. Удалить канал")
+        print("11. Список групп сервера")
+        print("12. Добавить пользователя в группу")
+        print("13. Удалить пользователя из группы")
+        print("14. Создать Privilege Key для группы")
+        print("15. Заблокировать пользователя")
+        print("16. Снять блокировку")
+        print("17. Создать резервную копию")
+        print("0. Выход")
+        choice = input("\nВыбери действие: ").strip()
+
+        if choice == "0":
+            break
+        elif choice == "1":
+            service_action("start")
+        elif choice == "2":
+            service_action("stop")
+        elif choice == "3":
+            service_action("restart")
+        elif choice == "4":
+            service_status()
+        elif choice == "5":
+            logs()
+        elif choice == "17":
+            backup_server()
+        elif choice in ("6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"):
+            def action(q):
+                actions = {
+                    "6": server_settings,
+                    "7": show_clients,
+                    "8": show_channels,
+                    "9": create_channel,
+                    "10": delete_channel,
+                    "11": show_groups,
+                    "12": lambda x: change_group_membership(x, True),
+                    "13": lambda x: change_group_membership(x, False),
+                    "14": create_token,
+                    "15": ban_user,
+                    "16": unban_user,
+                }
+                actions[choice](q)
+            query_action(action)
+        else:
+            print("Неверный выбор.")
+        pause()
+
+
+if __name__ == "__main__":
+    main()
