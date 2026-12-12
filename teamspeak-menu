@@ -42,12 +42,23 @@ def service_action(action):
     if not service_exists():
         print(f"Служба {SERVICE}.service не найдена.")
         print("Проверь имя службы: systemctl list-units --type=service | grep -i teamspeak")
-        return
+        return False
+
     result = subprocess.run(["systemctl", action, SERVICE])
-    if result.returncode == 0:
-        print(f"Команда systemctl {action} выполнена.")
-    else:
+    if result.returncode != 0:
         print(f"Не удалось выполнить systemctl {action}.")
+        return False
+
+    state = run(["systemctl", "is-active", SERVICE])
+    expected = "inactive" if action == "stop" else "active"
+    if state == expected or (action == "stop" and state == "failed"):
+        print(f"Служба {SERVICE}: {state}.")
+        return True
+
+    print(f"Команда выполнена, но состояние службы неожиданное: {state or 'неизвестно'}.")
+    print(run(["systemctl", "status", SERVICE, "--no-pager"]))
+    return False
+
 
 
 def service_status():
@@ -77,18 +88,23 @@ def ts_unescape(value):
 
 
 def parse_rows(response):
+    """Разбирает записи ServerQuery, разделённые символом |."""
     rows = []
-    for line in response.splitlines():
-        if not line or line.startswith("error "):
+    for record in response.split("|"):
+        record = record.strip()
+        if not record or record.startswith("error "):
             continue
         row = {}
-        for item in line.split("|"):
-            if "=" in item:
-                key, value = item.split("=", 1)
-                row[key] = ts_unescape(value)
+        # Пробелы внутри значений ServerQuery экранируются как \\s.
+        for item in re.split(r"(?<!\\)\s+", record):
+            if "=" not in item:
+                continue
+            key, value = item.split("=", 1)
+            row[key] = ts_unescape(value)
         if row:
             rows.append(row)
     return rows
+
 
 
 class TSQuery:
@@ -205,6 +221,39 @@ def show_channels(q):
                   f"клиенты={row.get('total_clients', '?')}")
 
 
+def edit_channel(q):
+    show_channels(q)
+    cid = input("\\nID канала для изменения: ").strip()
+    if not cid.isdigit() or cid == "0":
+        print("Некорректный ID.")
+        return
+
+    print("Оставь поле пустым, если менять его не нужно.")
+    name = input("Новое название: ").strip()
+    topic = input("Новая тема: ").strip()
+    description = input("Новое описание: ").strip()
+    default = input("Сделать каналом по умолчанию? [д/н/Enter — без изменений]: ").strip().lower()
+
+    args = []
+    if name:
+        args.append("channel_name=" + ts_escape(name))
+    if topic:
+        args.append("channel_topic=" + ts_escape(topic))
+    if description:
+        args.append("channel_description=" + ts_escape(description))
+    if default in ("д", "да", "y", "yes"):
+        args.append("channel_flag_default=1")
+    elif default in ("н", "нет", "n", "no"):
+        args.append("channel_flag_default=0")
+
+    if not args:
+        print("Изменений нет.")
+        return
+
+    q.command(f"channeledit cid={cid} " + " ".join(args))
+    print(f"Настройки канала {cid} обновлены.")
+
+
 def create_channel(q):
     name = input("Название нового канала: ").strip()
     if not name:
@@ -315,8 +364,9 @@ def backup_server():
         return
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     was_active = service_exists() and run(["systemctl", "is-active", SERVICE]) == "active"
-    if was_active:
-        service_action("stop")
+    if was_active and not service_action("stop"):
+        print("Архивация отменена: не удалось подтвердить остановку TeamSpeak.")
+        return
     archive = BACKUP_DIR / f"teamspeak-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"
     try:
         with tarfile.open(archive, "w:gz") as tar:
@@ -362,6 +412,7 @@ def main():
         print("15. Заблокировать пользователя")
         print("16. Снять блокировку")
         print("17. Создать резервную копию")
+        print("18. Изменить канал (название, тема, описание, канал по умолчанию)")
         print("0. Выход")
         choice = input("\nВыбери действие: ").strip()
 
@@ -379,7 +430,7 @@ def main():
             logs()
         elif choice == "17":
             backup_server()
-        elif choice in ("6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"):
+        elif choice in ("6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "18"):
             def action(q):
                 actions = {
                     "6": server_settings,
@@ -393,6 +444,7 @@ def main():
                     "14": create_token,
                     "15": ban_user,
                     "16": unban_user,
+                    "18": edit_channel,
                 }
                 actions[choice](q)
             query_action(action)
