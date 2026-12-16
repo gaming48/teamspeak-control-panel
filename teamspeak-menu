@@ -109,14 +109,36 @@ def parse_rows(response):
 
 class TSQuery:
     def __init__(self, password):
-        self.sock = socket.create_connection((QUERY_HOST, QUERY_PORT), timeout=8)
-        self.file = self.sock.makefile("rwb", buffering=0)
-        greeting = self.file.readline()
-        welcome = self.file.readline()
-        if not greeting.startswith(b"TS3") or not welcome:
-            raise RuntimeError("Не удалось получить приветствие ServerQuery.")
-        self.command("login client_login_name=serveradmin client_login_password=" + ts_escape(password))
-        self.command(f"use sid={SERVER_ID}")
+        self.sock = None
+        self.file = None
+        try:
+            self.sock = socket.create_connection((QUERY_HOST, QUERY_PORT), timeout=8)
+            self.sock.settimeout(15)
+            self.file = self.sock.makefile("rwb", buffering=0)
+            greeting = self.file.readline()
+            if not greeting.startswith(b"TS3"):
+                raise RuntimeError("Порт доступен, но это не интерфейс TeamSpeak ServerQuery.")
+
+            # Дочитываем приветствие до завершающей пустой строки, чтобы
+            # текст Welcome не попал в ответ на следующую команду.
+            welcome_seen = False
+            for _ in range(10):
+                line = self.file.readline()
+                if not line:
+                    break
+                if b"Welcome to the TeamSpeak" in line:
+                    welcome_seen = True
+                if welcome_seen and not line.strip():
+                    break
+
+            self.command(
+                "login client_login_name=serveradmin client_login_password="
+                + ts_escape(password)
+            )
+            self.command(f"use sid={SERVER_ID}")
+        except Exception:
+            self.close()
+            raise
 
     def _read_response(self):
         lines = []
@@ -161,8 +183,18 @@ def query_action(callback):
         q = connect_query()
         callback(q)
     except Exception as exc:
-        print(f"\nОшибка ServerQuery: {exc}")
-        print("Проверь пароль serveradmin, работу сервера и доступность TCP-порта 10011.")
+        message = str(exc)
+        print(f"\nОшибка ServerQuery: {message}")
+        if "3329" in message or "banned" in message.lower():
+            print("ServerQuery временно заблокировал подключения после неудачных входов.")
+            print("Не повторяй ввод пароля до окончания указанного сервером времени блокировки.")
+        elif "login" in message.lower() or "invalid" in message.lower() or "failed" in message.lower():
+            print("Не удалось авторизоваться. Проверь пароль именно ServerQuery-пользователя serveradmin.")
+            print("Это не пароль подключения обычного пользователя к голосовому серверу.")
+        elif isinstance(exc, (socket.timeout, TimeoutError, ConnectionError, OSError)):
+            print(f"Проверь доступность {QUERY_HOST}:{QUERY_PORT} и состояние службы teamspeak.")
+        else:
+            print("Проверь текст ошибки выше. Сервер и база данных автоматически не изменялись.")
     finally:
         if q:
             q.close()
@@ -223,7 +255,7 @@ def show_channels(q):
 
 def edit_channel(q):
     show_channels(q)
-    cid = input("\\nID канала для изменения: ").strip()
+    cid = input("\nID канала для изменения: ").strip()
     if not cid.isdigit() or cid == "0":
         print("Некорректный ID.")
         return
