@@ -40,7 +40,13 @@ apt-get install -y ca-certificates curl tar bzip2 rsync python3
 
 log "Загрузка официального TeamSpeak 3 Server ${VERSION}..."
 tmp="$(mktemp -d)"
-cleanup(){ rm -rf "$tmp"; }
+was_active=0
+cleanup(){
+  if (( was_active )) && ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+    systemctl start "$SERVICE" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$tmp"
+}
 trap cleanup EXIT
 curl -fL --retry 3 --connect-timeout 20 "$ARCHIVE_URL" -o "$tmp/ts3.tar.bz2"
 tar -tjf "$tmp/ts3.tar.bz2" >/dev/null || die "Архив TeamSpeak повреждён или имеет неверный формат."
@@ -50,7 +56,6 @@ tar -xjf "$tmp/ts3.tar.bz2" --strip-components=1 -C "$tmp/server"
 
 if (( service_present )); then
   log "Обнаружена управляемая установка. Останавливаем службу для согласованной резервной копии..."
-  was_active=0
   systemctl is-active --quiet "$SERVICE" && was_active=1
   systemctl stop "$SERVICE"
   stamp="$(date +%Y%m%d-%H%M%S)"
@@ -67,7 +72,6 @@ if (( service_present )); then
     --exclude='licensekey.dat' --exclude='ts3server.ini' \
     --exclude='.ts3server_license_accepted' \
     "$tmp/server/" "$SERVER_DIR/"
-  (( was_active )) && systemctl start "$SERVICE"
 else
   log "Чистая установка..."
   if ! id teamspeak >/dev/null 2>&1; then
@@ -116,10 +120,14 @@ fi
 log "Запуск и проверка systemd..."
 systemctl daemon-reload
 systemctl enable "$SERVICE"
-systemctl restart "$SERVICE"
-sleep 3
-systemctl --no-pager --full status "$SERVICE" || true
-systemctl is-active --quiet "$SERVICE" || die "TeamSpeak не перешёл в active. Резервная копия при обновлении сохранена."
+if (( ! service_present || was_active )); then
+  systemctl restart "$SERVICE"
+  sleep 3
+  systemctl --no-pager --full status "$SERVICE" || true
+  systemctl is-active --quiet "$SERVICE" || die "TeamSpeak не перешёл в active. Резервная копия при обновлении сохранена."
+else
+  log "До обновления служба была остановлена — оставляем её остановленной."
+fi
 
 log "Готово. Запуск панели: teamspeak-menu (или tsmenu)"
 log "ServerQuery оставлен на стандартном TCP 10011; правило публичного открытия порта не добавлялось."
