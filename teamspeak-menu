@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
 TeamSpeak 3 Control Panel
-Управление существующим TeamSpeak 3 Server через systemd и локальный ServerQuery.
-Не устанавливает и не переустанавливает сервер.
+Установка и управление TeamSpeak 3 Server через systemd и локальный ServerQuery.
 """
 import getpass
 import os
