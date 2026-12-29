@@ -161,15 +161,22 @@ class TSQuery:
         return self._read_response()
 
     def close(self):
-        try:
-            self.file.write(b"quit\n")
-        except Exception:
-            pass
-        try:
-            self.file.close()
-            self.sock.close()
-        except Exception:
-            pass
+        if self.file is not None:
+            try:
+                self.file.write(b"quit\n")
+            except Exception:
+                pass
+            try:
+                self.file.close()
+            except Exception:
+                pass
+            self.file = None
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
 
 
 def connect_query():
@@ -208,27 +215,28 @@ def server_settings(q):
     print("Слоты:", current.get("virtualserver_maxclients", "(не определено)"))
     print("Порт:", current.get("virtualserver_port", "(не определено)"))
     print("\nОставь поле пустым, если параметр менять не нужно.")
+    print("Для очистки приветствия или пароля введи '-'.")
     name = input("Новое название: ").strip()
-    welcome = input("Новое приветствие: ").strip()
+    welcome = input("Новое приветствие (Enter — без изменений, '-' — очистить): ")
     slots = input("Максимум слотов (число): ").strip()
-    password = getpass.getpass("Новый пароль входа (пусто — без изменений): ")
+    password = getpass.getpass("Новый пароль (Enter — без изменений, '-' — снять пароль): ")
     args = []
     if name:
         args.append("virtualserver_name=" + ts_escape(name))
-    if welcome:
-        args.append("virtualserver_welcomemessage=" + ts_escape(welcome))
+    if welcome.strip():
+        args.append("virtualserver_welcomemessage=" + ("" if welcome.strip() == "-" else ts_escape(welcome.strip())))
     if slots:
         if not slots.isdigit() or not (1 <= int(slots) <= 10000):
             print("Количество слотов должно быть числом от 1 до 10000.")
             return
         args.append("virtualserver_maxclients=" + slots)
     if password:
-        args.append("virtualserver_password=" + ts_escape(password))
+        args.append("virtualserver_password=" + ("" if password == "-" else ts_escape(password)))
     if not args:
         print("Изменений нет.")
         return
     q.command("serveredit " + " ".join(args))
-    print("Параметры отправлены серверу.")
+    print("Настройки сервера успешно обновлены.")
 
 
 def show_clients(q):
@@ -260,19 +268,19 @@ def edit_channel(q):
         print("Некорректный ID.")
         return
 
-    print("Оставь поле пустым, если менять его не нужно.")
+    print("Оставь поле пустым, если менять его не нужно. Для очистки темы/описания введи '-'.")
     name = input("Новое название: ").strip()
-    topic = input("Новая тема: ").strip()
-    description = input("Новое описание: ").strip()
+    topic = input("Новая тема (Enter — без изменений, '-' — очистить): ")
+    description = input("Новое описание (Enter — без изменений, '-' — очистить): ")
     default = input("Сделать каналом по умолчанию? [д/н/Enter — без изменений]: ").strip().lower()
 
     args = []
     if name:
         args.append("channel_name=" + ts_escape(name))
-    if topic:
-        args.append("channel_topic=" + ts_escape(topic))
-    if description:
-        args.append("channel_description=" + ts_escape(description))
+    if topic.strip():
+        args.append("channel_topic=" + ("" if topic.strip() == "-" else ts_escape(topic.strip())))
+    if description.strip():
+        args.append("channel_description=" + ("" if description.strip() == "-" else ts_escape(description.strip())))
     if default in ("д", "да", "y", "yes"):
         args.append("channel_flag_default=1")
     elif default in ("н", "нет", "n", "no"):
@@ -309,11 +317,16 @@ def delete_channel(q):
     if not cid.isdigit() or cid == "0":
         print("Некорректный ID.")
         return
-    if input(f"Точно удалить канал {cid}? Введи YES: ").strip() != "YES":
+    channel = next((r for r in parse_rows(q.command("channellist")) if r.get("cid") == cid), None)
+    if not channel:
+        print("Канал с таким ID не найден.")
+        return
+    print(f"Выбран канал: {channel.get('channel_name', '?')} (cid={cid}), клиентов: {channel.get('total_clients', '?')}.")
+    if input("Удалить канал? Введи YES: ").strip() != "YES":
         print("Отменено.")
         return
-    q.command(f"channeldelete cid={cid} force=1")
-    print("Команда удаления выполнена.")
+    q.command(f"channeldelete cid={cid} force=0")
+    print("Канал удалён.")
 
 
 def show_groups(q):
@@ -324,16 +337,47 @@ def show_groups(q):
             print(f"sgid={row.get('sgid')}  тип={row.get('type', '?')}  имя={row.get('name', '?')}")
 
 
+def select_regular_group(q, prompt):
+    rows = parse_rows(q.command("servergrouplist"))
+    groups = [r for r in rows if r.get("type") == "1" and r.get("sgid", "").isdigit()]
+    print("\nОбычные группы сервера (type=1):")
+    for row in groups:
+        print(f"sgid={row.get('sgid')}  имя={row.get('name', '?')}")
+    if not groups:
+        print("Обычные серверные группы не найдены.")
+        return None
+    sgid = input(prompt).strip()
+    if not sgid.isdigit() or not any(g.get("sgid") == sgid for g in groups):
+        print("Выбери существующий sgid группы type=1.")
+        return None
+    return sgid
+
+
+def find_client_dbid(q):
+    pattern = input("Часть ника пользователя для поиска в базе: ").strip()
+    if not pattern:
+        print("Поисковая строка не может быть пустой.")
+        return None
+    rows = parse_rows(q.command("clientdbfind pattern=" + ts_escape(pattern) + " -uid"))
+    if not rows:
+        print("Пользователи с таким ником не найдены.")
+        return None
+    print("\nНайденные пользователи:")
+    for row in rows:
+        print(f"dbid={row.get('cldbid', '?')}  ник={row.get('client_nickname', '?')}")
+    dbid = input("Введи точный dbid пользователя: ").strip()
+    if not dbid.isdigit() or not any(row.get("cldbid") == dbid for row in rows):
+        print("dbid отсутствует в результатах поиска.")
+        return None
+    return dbid
+
+
 def change_group_membership(q, add=True):
-    show_groups(q)
-    sgid = input("\nID группы (sgid): ").strip()
-    if not sgid.isdigit():
-        print("Некорректный sgid.")
+    sgid = select_regular_group(q, "\nID обычной группы (sgid): ")
+    if not sgid:
         return
-    show_clients(q)
-    dbid = input("\nDatabase ID пользователя (dbid из списка): ").strip()
-    if not dbid.isdigit():
-        print("Некорректный dbid.")
+    dbid = find_client_dbid(q)
+    if not dbid:
         return
     if add:
         q.command(f"servergroupaddclient sgid={sgid} cldbid={dbid}")
@@ -344,10 +388,8 @@ def change_group_membership(q, add=True):
 
 
 def create_token(q):
-    show_groups(q)
-    sgid = input("\nsgid группы, для которой создать ключ: ").strip()
-    if not sgid.isdigit():
-        print("Некорректный sgid.")
+    sgid = select_regular_group(q, "\nsgid обычной группы для Privilege Key: ")
+    if not sgid:
         return
     description = input("Описание ключа: ").strip() or "Admin token"
     result = q.command("tokenadd tokentype=0 tokenid1=" + sgid +
@@ -381,11 +423,14 @@ def unban_user(q):
     print("\nСписок банов:")
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
-    banid = input("\nbanid для снятия блокировки: ").strip()
-    if not banid.isdigit():
-        print("Некорректный banid.")
+    if not rows:
+        print("Активных блокировок нет.")
         return
-    q.command(f"banclientdelete banid={banid}")
+    banid = input("\nbanid для снятия блокировки: ").strip()
+    if not banid.isdigit() or not any(row.get("banid") == banid for row in rows):
+        print("Такой banid отсутствует в списке.")
+        return
+    q.command(f"bandel banid={banid}")
     print("Блокировка снята.")
 
 
@@ -394,25 +439,59 @@ def backup_server():
         print(f"Каталог {SERVER_DIR} не найден.")
         print("Измени SERVER_DIR в начале скрипта на фактический каталог TeamSpeak.")
         return
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     was_active = service_exists() and run(["systemctl", "is-active", SERVICE]) == "active"
-    if was_active and not service_action("stop"):
-        print("Архивация отменена: не удалось подтвердить остановку TeamSpeak.")
-        return
-    archive = BACKUP_DIR / f"teamspeak-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"
+    archive = None
+    temp_archive = None
     try:
-        with tarfile.open(archive, "w:gz") as tar:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        if was_active and not service_action("stop"):
+            print("Архивация отменена: остановка TeamSpeak не подтверждена.")
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        archive = BACKUP_DIR / f"teamspeak-{stamp}.tar.gz"
+        temp_archive = BACKUP_DIR / f".teamspeak-{stamp}.tar.gz.tmp"
+        with tarfile.open(temp_archive, "w:gz") as tar:
             tar.add(SERVER_DIR, arcname=SERVER_DIR.name)
+        with tarfile.open(temp_archive, "r:gz") as check:
+            if not check.getmembers():
+                raise RuntimeError("Архив пуст.")
+        os.replace(temp_archive, archive)
         print(f"Резервная копия создана: {archive}")
+        print("Если БД/данные расположены вне SERVER_DIR, их нужно сохранить отдельно.")
     except Exception as exc:
         print(f"Ошибка резервного копирования: {exc}")
+        for path in (temp_archive, archive):
+            if path and path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
     finally:
-        if was_active:
-            service_action("start")
+        if was_active and not service_action("start"):
+            print("КРИТИЧЕСКИ ВАЖНО: TeamSpeak не удалось запустить после архивации.")
+            print("Проверь: systemctl status teamspeak --no-pager")
 
 
 def logs():
-    print(run(["journalctl", "-u", SERVICE, "-n", "80", "--no-pager"]))
+    print("\n--- Последние записи systemd (80 строк) ---")
+    journal = run(["journalctl", "-u", SERVICE, "-n", "80", "--no-pager"])
+    print(journal or "(записей systemd нет)")
+    print("\n--- Файловые журналы TeamSpeak ---")
+    log_dir = SERVER_DIR / "logs"
+    if not log_dir.is_dir():
+        print(f"Каталог журналов не найден: {log_dir}")
+        return
+    files = sorted(log_dir.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        print("Файлы *.log не найдены.")
+        return
+    for path in files[:3]:
+        print(f"\n### {path.name} — последние 30 строк")
+        try:
+            print("".join(path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)[-30:]).rstrip())
+        except OSError as exc:
+            print(f"Не удалось прочитать файл: {exc}")
+    print("\nВажно: обычные логи TeamSpeak могут не содержать полный журнал входов/выходов.")
 
 
 def main():
@@ -445,6 +524,7 @@ def main():
         print("16. Снять блокировку")
         print("17. Создать резервную копию")
         print("18. Изменить канал (название, тема, описание, канал по умолчанию)")
+        print("   В полях пароля/темы/описания '-' очищает значение; Enter оставляет без изменений.")
         print("0. Выход")
         choice = input("\nВыбери действие: ").strip()
 
