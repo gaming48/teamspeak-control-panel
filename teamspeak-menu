@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -494,6 +495,83 @@ def logs():
     print("\nВажно: обычные логи TeamSpeak могут не содержать полный журнал входов/выходов.")
 
 
+
+def install_server():
+    """Установка TeamSpeak через официальный репозиторий проекта."""
+    installer_url = (
+        "https://raw.githubusercontent.com/"
+        "gaming48/teamspeak-control-panel/main/install.sh"
+    )
+    unit_exists = service_exists()
+    dir_exists = SERVER_DIR.is_dir()
+
+    if unit_exists != dir_exists:
+        print("Обнаружена неполная установка: служба или каталог существуют отдельно.")
+        print("Автоматическая установка остановлена, чтобы не затронуть данные.")
+        print("Сначала нужна ручная проверка текущего состояния.")
+        return
+
+    if unit_exists and dir_exists:
+        print("TeamSpeak уже установлен.")
+        print("Повторный запуск установщика выполнит обновление сервера.")
+        if input("Для подтверждения обновления введи UPDATE: ").strip() != "UPDATE":
+            print("Отменено.")
+            return
+    else:
+        print("Будет установлена чистая копия TeamSpeak Server.")
+        print("Установщик обновит системные пакеты Ubuntu и настроит службу автозапуска.")
+        if input("Для подтверждения установки введи INSTALL: ").strip() != "INSTALL":
+            print("Отменено.")
+            return
+
+    print("\\nЗагрузка установщика...")
+    try:
+        with tempfile.TemporaryDirectory(prefix="ts3-installer-") as tmp:
+            script = Path(tmp) / "install.sh"
+            download = subprocess.run(
+                ["curl", "-fL", "--retry", "3", "--connect-timeout", "20",
+                 installer_url, "-o", str(script)]
+            )
+            if download.returncode != 0 or not script.is_file():
+                print("Не удалось скачать установщик. Проверь интернет-соединение.")
+                return
+
+            print("\\nЗапуск установщика. Не закрывай панель до завершения.\\n")
+            result = subprocess.run(["bash", str(script)])
+            if result.returncode != 0:
+                print(f"Установщик завершился с кодом {result.returncode}.")
+                print("Для диагностики проверь вывод выше и журнал systemd.")
+                return
+
+        print("\\nПроверка результата...")
+        if service_exists() and (SERVER_DIR / "ts3server").is_file():
+            state = run(["systemctl", "is-active", SERVICE])
+            print(f"TeamSpeak установлен. Состояние службы: {state or 'неизвестно'}.")
+        else:
+            print("Установщик завершился, но служба или исполняемый файл не найдены.")
+    except KeyboardInterrupt:
+        print("\\nУстановка прервана пользователем. Проверь состояние сервера перед повторным запуском.")
+    except OSError as exc:
+        print(f"Ошибка запуска установщика: {exc}")
+
+
+def check_installation():
+    print("\\n--- Проверка TeamSpeak Server ---")
+    print(f"Каталог сервера: {'найден' if SERVER_DIR.is_dir() else 'не найден'}")
+    binary = SERVER_DIR / "ts3server"
+    print(f"Файл ts3server: {'найден' if binary.is_file() else 'не найден'}")
+    print(f"Служба systemd: {'найдена' if service_exists() else 'не найдена'}")
+    if service_exists():
+        print(f"Состояние: {run(['systemctl', 'is-active', SERVICE]) or 'неизвестно'}")
+        print("\\n--- systemd status ---")
+        print(run(["systemctl", "status", SERVICE, "--no-pager"]) or "(нет вывода)")
+    print("\\n--- Сетевые порты ---")
+    print(run(["bash", "-lc", "ss -tulnp | grep -E ':(9987|10011|30033)\\\\b' || true"]) or "Нет слушающих портов TeamSpeak.")
+    print("\\n--- Последние сообщения журнала ---")
+    print(run(["journalctl", "-u", SERVICE, "-n", "30", "--no-pager"]) or "(записей нет)")
+
+
+
 def main():
     if os.geteuid() != 0:
         print("Запусти панель от root: sudo teamspeak-menu")
@@ -524,6 +602,8 @@ def main():
         print("16. Снять блокировку")
         print("17. Создать резервную копию")
         print("18. Изменить канал (название, тема, описание, канал по умолчанию)")
+        print("19. Установить TeamSpeak Server")
+        print("20. Проверить установку и подключение")
         print("   В полях пароля/темы/описания '-' очищает значение; Enter оставляет без изменений.")
         print("0. Выход")
         choice = input("\nВыбери действие: ").strip()
@@ -542,6 +622,10 @@ def main():
             logs()
         elif choice == "17":
             backup_server()
+        elif choice == "19":
+            install_server()
+        elif choice == "20":
+            check_installation()
         elif choice in ("6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "18"):
             def action(q):
                 actions = {
