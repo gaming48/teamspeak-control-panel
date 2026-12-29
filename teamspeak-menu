@@ -513,13 +513,13 @@ def install_server():
     if unit_exists and dir_exists:
         print("TeamSpeak уже установлен.")
         print("Повторный запуск установщика выполнит обновление сервера.")
-        if input("Для подтверждения обновления введи UPDATE: ").strip() != "UPDATE":
+        if input("Для подтверждения обновления введи yes: ").strip().lower() != "yes":
             print("Отменено.")
             return
     else:
         print("Будет установлена чистая копия TeamSpeak Server.")
         print("Установщик обновит системные пакеты Ubuntu и настроит службу автозапуска.")
-        if input("Для подтверждения установки введи INSTALL: ").strip() != "INSTALL":
+        if input("Для подтверждения установки введи yes: ").strip().lower() != "yes":
             print("Отменено.")
             return
 
