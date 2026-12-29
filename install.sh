@@ -31,6 +31,7 @@ fi
 if (( service_present )); then
   systemctl cat "$SERVICE" >/dev/null 2>&1 || die "Служба teamspeak найдена не как ожидаемый systemd unit. Ничего не изменено."
   grep -Fq "$SERVER_DIR" "$unit_file" || die "Существующая служба использует другой каталог. Автоматическое переустройство остановлено ради сохранности данных."
+  id teamspeak >/dev/null 2>&1 || die "В unit-файле teamspeak.service есть каталог установки, но системный пользователь teamspeak отсутствует. Ничего не изменено."
 fi
 
 log "Обновление индексов и пакетов Ubuntu..."
