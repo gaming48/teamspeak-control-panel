@@ -16,7 +16,7 @@ die(){ printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "Запусти от root: sudo -i, затем команду установщика."
 [[ -r /etc/os-release ]] || die "Не удалось определить ОС."
 . /etc/os-release
-[[ "${ID:-}" == ubuntu && "${TS3_VERSION_ID:-}" == "22.04" ]] || die "Поддерживается только Ubuntu 22.04 LTS."
+[[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == "22.04" ]] || die "Поддерживается только Ubuntu 22.04 LTS."
 [[ "$(dpkg --print-architecture)" == amd64 ]] || die "Поддерживается только архитектура amd64."
 
 # Avoid silently taking over an unrelated or differently configured TeamSpeak service.
