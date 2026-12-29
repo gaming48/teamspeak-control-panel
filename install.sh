@@ -4,19 +4,19 @@ set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
-readonly VERSION="3.13.9"
+readonly TS3_VERSION="3.13.9"
 readonly SERVER_DIR="/opt/teamspeak3-server"
 readonly SERVICE="teamspeak"
 readonly BACKUP_DIR="/var/backups/teamspeak"
 readonly MENU_URL="https://raw.githubusercontent.com/gaming48/teamspeak-control-panel/main/teamspeak-menu"
-readonly ARCHIVE_URL="https://files.teamspeak-services.com/releases/server/${VERSION}/teamspeak3-server_linux_amd64-${VERSION}.tar.bz2"
+readonly ARCHIVE_URL="https://files.teamspeak-services.com/releases/server/${TS3_VERSION}/teamspeak3-server_linux_amd64-${TS3_VERSION}.tar.bz2"
 
 log(){ printf '\n[TS3] %s\n' "$*"; }
 die(){ printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "Запусти от root: sudo -i, затем команду установщика."
 [[ -r /etc/os-release ]] || die "Не удалось определить ОС."
 . /etc/os-release
-[[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == "22.04" ]] || die "Поддерживается только Ubuntu 22.04 LTS."
+[[ "${ID:-}" == ubuntu && "${TS3_VERSION_ID:-}" == "22.04" ]] || die "Поддерживается только Ubuntu 22.04 LTS."
 [[ "$(dpkg --print-architecture)" == amd64 ]] || die "Поддерживается только архитектура amd64."
 
 # Avoid silently taking over an unrelated or differently configured TeamSpeak service.
@@ -39,7 +39,7 @@ apt-get update
 apt-get -y full-upgrade
 apt-get install -y ca-certificates curl tar bzip2 rsync python3
 
-log "Загрузка официального TeamSpeak 3 Server ${VERSION}..."
+log "Загрузка официального TeamSpeak 3 Server ${TS3_VERSION}..."
 tmp="$(mktemp -d)"
 was_active=0
 cleanup(){
