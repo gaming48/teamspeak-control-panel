@@ -76,7 +76,7 @@ def service_status():
 def ts_escape(value):
     return (str(value).replace("\\", "\\\\")
             .replace(" ", "\\s").replace("|", "\\p")
-            .replace("/", "\\/").replace("\n", "\\n")
+            .replace("/", "\\/").replace("\n", "\n")
             .replace("\r", "\\r").replace("\t", "\\t"))
 
 
@@ -524,7 +524,7 @@ def install_server():
             print("Отменено.")
             return
 
-    print("\\nЗагрузка установщика...")
+    print("\nЗагрузка установщика...")
     try:
         with tempfile.TemporaryDirectory(prefix="ts3-installer-") as tmp:
             script = Path(tmp) / "install.sh"
@@ -536,38 +536,38 @@ def install_server():
                 print("Не удалось скачать установщик. Проверь интернет-соединение.")
                 return
 
-            print("\\nЗапуск установщика. Не закрывай панель до завершения.\\n")
+            print("\nЗапуск установщика. Не закрывай панель до завершения.\n")
             result = subprocess.run(["bash", str(script)])
             if result.returncode != 0:
                 print(f"Установщик завершился с кодом {result.returncode}.")
                 print("Для диагностики проверь вывод выше и журнал systemd.")
                 return
 
-        print("\\nПроверка результата...")
+        print("\nПроверка результата...")
         if service_exists() and (SERVER_DIR / "ts3server").is_file():
             state = run(["systemctl", "is-active", SERVICE])
             print(f"TeamSpeak установлен. Состояние службы: {state or 'неизвестно'}.")
         else:
             print("Установщик завершился, но служба или исполняемый файл не найдены.")
     except KeyboardInterrupt:
-        print("\\nУстановка прервана пользователем. Проверь состояние сервера перед повторным запуском.")
+        print("\nУстановка прервана пользователем. Проверь состояние сервера перед повторным запуском.")
     except OSError as exc:
         print(f"Ошибка запуска установщика: {exc}")
 
 
 def check_installation():
-    print("\\n--- Проверка TeamSpeak Server ---")
+    print("\n--- Проверка TeamSpeak Server ---")
     print(f"Каталог сервера: {'найден' if SERVER_DIR.is_dir() else 'не найден'}")
     binary = SERVER_DIR / "ts3server"
     print(f"Файл ts3server: {'найден' if binary.is_file() else 'не найден'}")
     print(f"Служба systemd: {'найдена' if service_exists() else 'не найдена'}")
     if service_exists():
         print(f"Состояние: {run(['systemctl', 'is-active', SERVICE]) or 'неизвестно'}")
-        print("\\n--- systemd status ---")
+        print("\n--- systemd status ---")
         print(run(["systemctl", "status", SERVICE, "--no-pager"]) or "(нет вывода)")
-    print("\\n--- Сетевые порты ---")
-    print(run(["bash", "-lc", "ss -tulnp | grep -E ':(9987|10011|30033)\\\\b' || true"]) or "Нет слушающих портов TeamSpeak.")
-    print("\\n--- Последние сообщения журнала ---")
+    print("\n--- Сетевые порты ---")
+    print(run(["bash", "-lc", "ss -tulnp | grep -E ':(9987|10011|30033)\\b' || true"]) or "Нет слушающих портов TeamSpeak.")
+    print("\n--- Последние сообщения журнала ---")
     print(run(["journalctl", "-u", SERVICE, "-n", "30", "--no-pager"]) or "(записей нет)")
 
 
