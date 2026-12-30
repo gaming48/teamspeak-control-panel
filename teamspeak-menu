@@ -576,9 +576,30 @@ def install_frix():
         print("Сначала проверь: systemctl status frix и содержимое /opt/frix.")
         return
 
-    if not shutil.which("curl") or not shutil.which("unzip"):
-        print("Не найдены curl и/или unzip. Установи их и повтори попытку.")
-        return
+    missing = [name for name in ("curl", "unzip") if not shutil.which(name)]
+    if missing:
+        print("Не найдены необходимые утилиты: " + ", ".join(missing))
+        apt_get = shutil.which("apt-get")
+        if not apt_get:
+            print("Автоматическая установка зависимостей поддерживается на Ubuntu/Debian (apt-get).")
+            print("Установи curl и unzip вручную и повтори попытку.")
+            return
+
+        print("\nАвтоматически устанавливаю недостающие зависимости...")
+        update = subprocess.run([apt_get, "update"])
+        if update.returncode != 0:
+            print("Не удалось обновить список пакетов. Установка Frix отменена.")
+            return
+        install = subprocess.run([apt_get, "install", "-y", "curl", "unzip"])
+        if install.returncode != 0:
+            print("Не удалось установить curl/unzip. Установка Frix отменена.")
+            return
+
+        missing = [name for name in ("curl", "unzip") if not shutil.which(name)]
+        if missing:
+            print("После установки утилиты всё ещё недоступны: " + ", ".join(missing))
+            return
+        print("Зависимости curl и unzip успешно установлены.")
 
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
