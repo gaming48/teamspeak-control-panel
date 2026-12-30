@@ -5,7 +5,9 @@ TeamSpeak 3 Control Panel
 """
 import getpass
 import os
+import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -554,6 +556,121 @@ def install_server():
         print(f"Ошибка запуска установщика: {exc}")
 
 
+
+def frix_service_exists():
+    return subprocess.run(
+        ["systemctl", "cat", "frix"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode == 0
+
+
+def install_frix():
+    """Устанавливает или обновляет Frix официальным Linux-релизом."""
+    frix_dir = Path("/opt/frix")
+    unit_exists = frix_service_exists()
+    dir_exists = frix_dir.is_dir()
+
+    if unit_exists != dir_exists:
+        print("Обнаружена неполная установка Frix: служба или /opt/frix отсутствует.")
+        print("Автоматическая установка остановлена, чтобы не затронуть существующие данные.")
+        print("Сначала проверь: systemctl status frix и содержимое /opt/frix.")
+        return
+
+    if not shutil.which("curl") or not shutil.which("unzip"):
+        print("Не найдены curl и/или unzip. Установи их и повтори попытку.")
+        return
+
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        asset = "Frix-linux-x64.zip"
+    elif machine in ("aarch64", "arm64"):
+        asset = "Frix-linux-arm64.zip"
+    else:
+        print(f"Архитектура {machine or 'неизвестна'} не поддерживается официальным Linux-релизом Frix.")
+        return
+
+    if unit_exists and dir_exists:
+        print("Frix уже установлен в /opt/frix.")
+        print("Будет выполнено обновление официальным релизом.")
+        print("Установщик Frix сохраняет базу, настройки, ботов и cookies.")
+        if input("Для подтверждения обновления введи UPDATE: ").strip() != "UPDATE":
+            print("Отменено.")
+            return
+    else:
+        print("Будет установлен Frix из официального GitHub-релиза.")
+        print("Каталог установки: /opt/frix")
+        print("Веб-панель по умолчанию использует TCP-порт 58913.")
+        if input("Для подтверждения установки введи INSTALL: ").strip() != "INSTALL":
+            print("Отменено.")
+            return
+
+    url = ("https://github.com/lyusufdeniz/frix-teamspeak-bot/releases/latest/download/"
+           + asset)
+    was_active = unit_exists and run(["systemctl", "is-active", "frix"]) == "active"
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="frix-installer-") as tmp:
+            archive = Path(tmp) / asset
+            print("\nЗагрузка официального релиза Frix...")
+            download = subprocess.run([
+                "curl", "-fL", "--retry", "3", "--connect-timeout", "20",
+                url, "-o", str(archive)
+            ])
+            if download.returncode != 0 or not archive.is_file():
+                print("Не удалось скачать Frix. Проверь интернет-соединение.")
+                return
+
+            extract_dir = Path(tmp) / "unpacked"
+            extract_dir.mkdir()
+            unpack = subprocess.run(["unzip", "-q", str(archive), "-d", str(extract_dir)])
+            if unpack.returncode != 0:
+                print("Не удалось распаковать архив Frix.")
+                return
+
+            installers = list(extract_dir.rglob("install.sh"))
+            if len(installers) != 1:
+                print("В архиве ожидался ровно один install.sh; запуск отменён.")
+                return
+
+            if was_active:
+                print("Остановка существующей службы Frix перед обновлением...")
+                stopped = subprocess.run(["systemctl", "stop", "frix"])
+                if stopped.returncode != 0:
+                    print("Не удалось остановить Frix. Обновление отменено.")
+                    return
+
+            print("\nЗапуск официального установщика Frix...")
+            result = subprocess.run(["bash", str(installers[0])])
+            if result.returncode != 0:
+                print(f"Установщик Frix завершился с кодом {result.returncode}.")
+                print("Проверь журнал: journalctl -u frix -n 100 --no-pager")
+                if unit_exists:
+                    print("Пробую восстановить запуск прежней службы...")
+                    subprocess.run(["systemctl", "start", "frix"])
+                return
+
+        state = run(["systemctl", "is-active", "frix"])
+        binary_ok = (frix_dir / "TS3AudioBot").is_file()
+        if binary_ok and state == "active":
+            print("\nFrix установлен и служба активна.")
+            print("Панель: http://IP_СЕРВЕРА:58913")
+            print("Первый код настройки, если создан: /opt/frix/KURULUM_KODU.txt")
+            print("Статус: systemctl status frix")
+            print("Логи: journalctl -u frix -n 100 --no-pager")
+            print("Порт 58913 не открывался автоматически в firewall.")
+        else:
+            print("\nУстановщик завершился, но проверка Frix не прошла.")
+            print(f"Служба: {state or 'неизвестно'}; файл TS3AudioBot: {'найден' if binary_ok else 'не найден'}.")
+            print("Проверь: systemctl status frix --no-pager")
+    except KeyboardInterrupt:
+        print("\nОперация прервана. Проверь состояние Frix перед повторным запуском.")
+        if unit_exists:
+            subprocess.run(["systemctl", "start", "frix"])
+    except OSError as exc:
+        print(f"Ошибка запуска установщика Frix: {exc}")
+        if unit_exists:
+            subprocess.run(["systemctl", "start", "frix"])
+
 def check_installation():
     print("\n--- Проверка TeamSpeak Server ---")
     print(f"Каталог сервера: {'найден' if SERVER_DIR.is_dir() else 'не найден'}")
@@ -603,6 +720,7 @@ def main():
         print("18. Изменить канал (название, тема, описание, канал по умолчанию)")
         print("19. Установить TeamSpeak Server")
         print("20. Проверить установку и подключение")
+        print("21. Установить / обновить Frix")
         print("   В полях пароля/темы/описания '-' очищает значение; Enter оставляет без изменений.")
         print("0. Выход")
         choice = input("\nВыбери действие: ").strip()
@@ -625,6 +743,8 @@ def main():
             install_server()
         elif choice == "20":
             check_installation()
+        elif choice == "21":
+            install_frix()
         elif choice in ("6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "18"):
             def action(q):
                 actions = {
